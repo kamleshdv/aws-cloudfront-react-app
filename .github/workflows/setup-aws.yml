@@ -182,16 +182,18 @@ jobs:
         with:
           name: aws-infra-details
           path: infra-output/
-          
-      - name: Update GitHub Repository Variables
+      
+      - name: Update GitHub Repository Variables (with PAT)
         run: |
-          gh auth login --with-token <<< "${{ secrets.GITHUB_TOKEN }}"
+          # PAT se login (GITHUB_TOKEN nahi)
+          gh auth login --with-token <<< "${{ secrets.PAT_FOR_VARIABLES }}"
           
+          # Variables set karo
           gh variable set S3_BUCKET --body "$BUCKET_NAME" --repo ${{ github.repository }}
           gh variable set CLOUDFRONT_DISTRIBUTION_ID --body "$DISTRIBUTION_ID" --repo ${{ github.repository }}
           gh variable set CLOUDFRONT_DOMAIN --body "$DISTRIBUTION_DOMAIN" --repo ${{ github.repository }}
           
-          echo "✅ GitHub Variables Updated Successfully!"
+          echo "✅ GitHub variables updated successfully!"
           echo "  - S3_BUCKET: $BUCKET_NAME"
           echo "  - CLOUDFRONT_DISTRIBUTION_ID: $DISTRIBUTION_ID"
           echo "  - CLOUDFRONT_DOMAIN: $DISTRIBUTION_DOMAIN"
