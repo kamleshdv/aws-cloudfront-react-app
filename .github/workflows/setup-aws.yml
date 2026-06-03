@@ -1,0 +1,179 @@
+name: Setup AWS Infrastructure
+
+on:
+  workflow_dispatch:  # Manual trigger, ek baar chalana hai
+
+jobs:
+  setup-infra:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+      
+      - name: Create S3 Bucket
+        run: |
+          # Unique bucket name (GitHub repo name + timestamp)
+          BUCKET_NAME="${GITHUB_REPOSITORY#*/}-$(date +%s)"
+          echo "BUCKET_NAME=$BUCKET_NAME" >> $GITHUB_ENV
+          
+          aws s3 mb s3://$BUCKET_NAME --region ap-south-1
+          
+          # Block public access (CloudFront se access hoga)
+          aws s3api put-public-access-block \
+            --bucket $BUCKET_NAME \
+            --public-access-block-configuration \
+            BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+      
+      - name: Create CloudFront OAC (Origin Access Control)
+        run: |
+          # Create OAC for secure S3 access
+          OAC_ID=$(aws cloudfront create-origin-access-control \
+            --origin-access-control-config \
+            Name="OAC-for-${BUCKET_NAME}",\
+            Description="OAC for React app",\
+            SigningProtocol="sigv4",\
+            OriginAccessControlOriginType="s3" \
+            --query 'OriginAccessControl.Id' \
+            --output text)
+          echo "OAC_ID=$OAC_ID" >> $GITHUB_ENV
+      
+      - name: Create CloudFront Distribution
+        run: |
+          # Create distribution config JSON
+          cat > distribution-config.json << EOF
+          {
+            "CallerReference": "$(date +%s)",
+            "Aliases": {
+              "Quantity": 0
+            },
+            "DefaultRootObject": "index.html",
+            "Origins": {
+              "Quantity": 1,
+              "Items": [
+                {
+                  "Id": "S3Origin",
+                  "DomainName": "${BUCKET_NAME}.s3.ap-south-1.amazonaws.com",
+                  "S3OriginConfig": {
+                    "OriginAccessIdentity": ""
+                  },
+                  "OriginAccessControlId": "${OAC_ID}"
+                }
+              ]
+            },
+            "DefaultCacheBehavior": {
+              "TargetOriginId": "S3Origin",
+              "ViewerProtocolPolicy": "redirect-to-https",
+              "AllowedMethods": {
+                "Quantity": 2,
+                "Items": ["GET", "HEAD"],
+                "CachedMethods": {
+                  "Quantity": 2,
+                  "Items": ["GET", "HEAD"]
+                }
+              },
+              "Compress": true,
+              "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6"
+            },
+            "Enabled": true,
+            "Comment": "React app distribution",
+            "PriceClass": "PriceClass_100",
+            "CustomErrorResponses": {
+              "Quantity": 2,
+              "Items": [
+                {
+                  "ErrorCode": 403,
+                  "ResponsePagePath": "/index.html",
+                  "ResponseCode": "200"
+                },
+                {
+                  "ErrorCode": 404,
+                  "ResponsePagePath": "/index.html",
+                  "ResponseCode": "200"
+                }
+              ]
+            }
+          }
+          EOF
+          
+          # Create distribution
+          DISTRIBUTION_ID=$(aws cloudfront create-distribution \
+            --distribution-config file://distribution-config.json \
+            --query 'Distribution.Id' \
+            --output text)
+          echo "DISTRIBUTION_ID=$DISTRIBUTION_ID" >> $GITHUB_ENV
+          
+          # Get distribution domain
+          DISTRIBUTION_DOMAIN=$(aws cloudfront get-distribution \
+            --id $DISTRIBUTION_ID \
+            --query 'Distribution.DomainName' \
+            --output text)
+          echo "DISTRIBUTION_DOMAIN=$DISTRIBUTION_DOMAIN" >> $GITHUB_ENV
+      
+      - name: Update Bucket Policy for CloudFront Access
+        run: |
+          # Get OAC's IAM principal
+          OAC_PRINCIPAL=$(aws cloudfront get-origin-access-control \
+            --id $OAC_ID \
+            --query 'OriginAccessControl.SigningProtocol' \
+            --output text)
+          
+          cat > bucket-policy.json << EOF
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Principal": {
+                  "Service": "cloudfront.amazonaws.com"
+                },
+                "Action": "s3:GetObject",
+                "Resource": "arn:aws:s3:::${BUCKET_NAME}/*",
+                "Condition": {
+                  "StringEquals": {
+                    "AWS:SourceArn": "arn:aws:cloudfront::$(aws sts get-caller-identity --query Account --output text):distribution/${DISTRIBUTION_ID}"
+                  }
+                }
+              }
+            ]
+          }
+          EOF
+          
+          aws s3api put-bucket-policy \
+            --bucket $BUCKET_NAME \
+            --policy file://bucket-policy.json
+      
+      - name: Save Infrastructure Details
+        run: |
+          # Save details to GitHub Secrets (using GitHub API)
+          echo "CLOUDFRONT_DISTRIBUTION_ID=$DISTRIBUTION_ID" >> infra-output.txt
+          echo "CLOUDFRONT_DOMAIN=$DISTRIBUTION_DOMAIN" >> infra-output.txt
+          echo "S3_BUCKET=$BUCKET_NAME" >> infra-output.txt
+          
+          cat infra-output.txt
+          
+          # Upload as artifact
+          mkdir -p infra-output
+          cp infra-output.txt infra-output/
+      
+      - name: Upload infra details as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aws-infra-details
+          path: infra-output/
+          
+      - name: Update GitHub Repository Variables
+        run: |
+          # Install GitHub CLI
+          gh auth login --with-token <<< "${{ secrets.GITHUB_TOKEN }}"
+          
+          # Set environment variables (for future workflows)
+          gh variable set CLOUDFRONT_DISTRIBUTION_ID --body "$DISTRIBUTION_ID" --repo ${{ github.repository }}
+          gh variable set CLOUDFRONT_DOMAIN --body "$DISTRIBUTION_DOMAIN" --repo ${{ github.repository }}
+          gh variable set S3_BUCKET --body "$BUCKET_NAME" --repo ${{ github.repository }}
