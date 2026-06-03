@@ -33,16 +33,13 @@ jobs:
       
       - name: Create CloudFront OAC (Origin Access Control)
         run: |
-          # Create OAC for secure S3 access
+          # Create OAC for secure S3 access - FIXED: Removed backslashes and commas
           OAC_ID=$(aws cloudfront create-origin-access-control \
-            --origin-access-control-config \
-            Name="OAC-for-${BUCKET_NAME}",\
-            Description="OAC for React app",\
-            SigningProtocol="sigv4",\
-            OriginAccessControlOriginType="s3" \
+            --origin-access-control-config "Name=OAC-for-${BUCKET_NAME},Description=OAC for React app,SigningProtocol=sigv4,OriginAccessControlOriginType=s3" \
             --query 'OriginAccessControl.Id' \
             --output text)
           echo "OAC_ID=$OAC_ID" >> $GITHUB_ENV
+          echo "✅ OAC Created: $OAC_ID"
       
       - name: Create CloudFront Distribution
         run: |
@@ -108,6 +105,11 @@ jobs:
             --query 'Distribution.Id' \
             --output text)
           echo "DISTRIBUTION_ID=$DISTRIBUTION_ID" >> $GITHUB_ENV
+          echo "✅ Distribution Created: $DISTRIBUTION_ID"
+          
+          # Wait for distribution to be ready
+          echo "⏳ Waiting for distribution to deploy..."
+          sleep 15
           
           # Get distribution domain
           DISTRIBUTION_DOMAIN=$(aws cloudfront get-distribution \
@@ -115,14 +117,12 @@ jobs:
             --query 'Distribution.DomainName' \
             --output text)
           echo "DISTRIBUTION_DOMAIN=$DISTRIBUTION_DOMAIN" >> $GITHUB_ENV
+          echo "✅ Distribution Domain: $DISTRIBUTION_DOMAIN"
       
       - name: Update Bucket Policy for CloudFront Access
         run: |
-          # Get OAC's IAM principal
-          OAC_PRINCIPAL=$(aws cloudfront get-origin-access-control \
-            --id $OAC_ID \
-            --query 'OriginAccessControl.SigningProtocol' \
-            --output text)
+          # Get AWS Account ID
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
           
           cat > bucket-policy.json << EOF
           {
@@ -137,7 +137,7 @@ jobs:
                 "Resource": "arn:aws:s3:::${BUCKET_NAME}/*",
                 "Condition": {
                   "StringEquals": {
-                    "AWS:SourceArn": "arn:aws:cloudfront::$(aws sts get-caller-identity --query Account --output text):distribution/${DISTRIBUTION_ID}"
+                    "AWS:SourceArn": "arn:aws:cloudfront::${ACCOUNT_ID}:distribution/${DISTRIBUTION_ID}"
                   }
                 }
               }
@@ -148,13 +148,21 @@ jobs:
           aws s3api put-bucket-policy \
             --bucket $BUCKET_NAME \
             --policy file://bucket-policy.json
+          
+          echo "✅ Bucket policy updated"
       
       - name: Save Infrastructure Details
         run: |
-          # Save details to GitHub Secrets (using GitHub API)
+          # Save details to file
+          echo "==================================" >> infra-output.txt
+          echo "AWS INFRASTRUCTURE DETAILS" >> infra-output.txt
+          echo "==================================" >> infra-output.txt
+          echo "S3_BUCKET=$BUCKET_NAME" >> infra-output.txt
           echo "CLOUDFRONT_DISTRIBUTION_ID=$DISTRIBUTION_ID" >> infra-output.txt
           echo "CLOUDFRONT_DOMAIN=$DISTRIBUTION_DOMAIN" >> infra-output.txt
-          echo "S3_BUCKET=$BUCKET_NAME" >> infra-output.txt
+          echo "==================================" >> infra-output.txt
+          echo "CloudFront URL: https://$DISTRIBUTION_DOMAIN" >> infra-output.txt
+          echo "==================================" >> infra-output.txt
           
           cat infra-output.txt
           
@@ -170,10 +178,16 @@ jobs:
           
       - name: Update GitHub Repository Variables
         run: |
-          # Install GitHub CLI
+          # Install GitHub CLI (already installed, but ensuring)
           gh auth login --with-token <<< "${{ secrets.GITHUB_TOKEN }}"
           
           # Set environment variables (for future workflows)
+          echo "Setting GitHub repository variables..."
+          gh variable set S3_BUCKET --body "$BUCKET_NAME" --repo ${{ github.repository }}
           gh variable set CLOUDFRONT_DISTRIBUTION_ID --body "$DISTRIBUTION_ID" --repo ${{ github.repository }}
           gh variable set CLOUDFRONT_DOMAIN --body "$DISTRIBUTION_DOMAIN" --repo ${{ github.repository }}
-          gh variable set S3_BUCKET --body "$BUCKET_NAME" --repo ${{ github.repository }}
+          
+          echo "✅ GitHub variables updated successfully!"
+          echo "  - S3_BUCKET: $BUCKET_NAME"
+          echo "  - CLOUDFRONT_DISTRIBUTION_ID: $DISTRIBUTION_ID"
+          echo "  - CLOUDFRONT_DOMAIN: $DISTRIBUTION_DOMAIN"
