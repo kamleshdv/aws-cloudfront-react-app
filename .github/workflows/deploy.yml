@@ -25,6 +25,20 @@ jobs:
       - name: Build Vite React app
         run: npm run build
       
+      - name: Debug - Check build output
+        run: |
+          echo "📁 Checking if dist/ folder exists..."
+          if [ -d "dist" ]; then
+            echo "✅ dist/ folder found!"
+            echo "Files in dist/:"
+            ls -la dist/
+          else
+            echo "❌ dist/ folder NOT found!"
+            echo "Available directories:"
+            ls -la
+            exit 1
+          fi
+      
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -37,6 +51,11 @@ jobs:
           # Ye variables GitHub Actions variables se le raha hai
           echo "S3_BUCKET=${{ vars.S3_BUCKET }}" >> $GITHUB_ENV
           echo "CLOUDFRONT_DISTRIBUTION_ID=${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" >> $GITHUB_ENV
+          echo "CLOUDFRONT_DOMAIN=${{ vars.CLOUDFRONT_DOMAIN }}" >> $GITHUB_ENV
+          
+          # Debug: Show values (optional, for troubleshooting)
+          echo "S3_BUCKET: ${{ vars.S3_BUCKET }}"
+          echo "CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}"
       
       - name: Upload to S3
         run: |
@@ -44,7 +63,15 @@ jobs:
             echo "❌ S3_BUCKET not set. Run setup workflow first!"
             exit 1
           fi
-          aws s3 sync ./dist/ s3://$S3_BUCKET --delete
+          
+          if [ ! -d "dist" ]; then
+            echo "❌ dist/ folder not found! Build may have failed."
+            exit 1
+          fi
+          
+          echo "📤 Uploading to S3: s3://$S3_BUCKET"
+          aws s3 sync dist/ s3://$S3_BUCKET --delete
+          echo "✅ Upload complete!"
       
       - name: Invalidate CloudFront Cache
         run: |
@@ -52,11 +79,25 @@ jobs:
             echo "❌ CLOUDFRONT_DISTRIBUTION_ID not set"
             exit 1
           fi
-          aws cloudfront create-invalidation \
+          
+          echo "🔄 Invalidating CloudFront cache..."
+          INVALIDATION_ID=$(aws cloudfront create-invalidation \
             --distribution-id $CLOUDFRONT_DISTRIBUTION_ID \
-            --paths "/*"
+            --paths "/*" \
+            --query 'Invalidation.Id' \
+            --output text)
+          echo "✅ Cache invalidation sent! ID: $INVALIDATION_ID"
       
       - name: Deploy Summary
         run: |
-          echo "✅ Deployment successful!"
-          echo "🌐 URL: https://${{ vars.CLOUDFRONT_DOMAIN }}"
+          echo "=================================="
+          echo "✅ DEPLOYMENT SUCCESSFUL!"
+          echo "=================================="
+          echo "🌐 CloudFront URL: https://${{ vars.CLOUDFRONT_DOMAIN }}"
+          echo "📦 S3 Bucket: ${{ vars.S3_BUCKET }}"
+          echo "🆔 Distribution ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}"
+          echo "=================================="
+          echo ""
+          echo "💡 Note: CloudFront cache invalidation may take 2-5 minutes."
+          echo "🌍 Your site will be available at:"
+          echo "   https://${{ vars.CLOUDFRONT_DOMAIN }}"
