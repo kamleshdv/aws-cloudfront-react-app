@@ -1,7 +1,7 @@
 name: Setup AWS Infrastructure
 
 on:
-  workflow_dispatch:  # Manual trigger, ek baar chalana hai
+  workflow_dispatch:
 
 jobs:
   setup-infra:
@@ -19,31 +19,45 @@ jobs:
       
       - name: Create S3 Bucket
         run: |
-          # Unique bucket name (GitHub repo name + timestamp)
           BUCKET_NAME="${GITHUB_REPOSITORY#*/}-$(date +%s)"
           echo "BUCKET_NAME=$BUCKET_NAME" >> $GITHUB_ENV
           
           aws s3 mb s3://$BUCKET_NAME --region ap-south-1
           
-          # Block public access (CloudFront se access hoga)
           aws s3api put-public-access-block \
             --bucket $BUCKET_NAME \
             --public-access-block-configuration \
             BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+          
+          echo "✅ S3 Bucket Created: $BUCKET_NAME"
       
       - name: Create CloudFront OAC (Origin Access Control)
         run: |
-          # Create OAC for secure S3 access - FIXED: Removed backslashes and commas
+          # Create OAC config JSON with all required parameters
+          cat > oac-config.json << EOF
+          {
+            "Name": "OAC-for-${BUCKET_NAME}",
+            "Description": "OAC for React app",
+            "SigningProtocol": "sigv4",
+            "OriginAccessControlOriginType": "s3",
+            "SigningBehavior": "always"
+          }
+          EOF
+          
+          # Show config for debugging
+          cat oac-config.json
+          
+          # Create OAC
           OAC_ID=$(aws cloudfront create-origin-access-control \
-            --origin-access-control-config "Name=OAC-for-${BUCKET_NAME},Description=OAC for React app,SigningProtocol=sigv4,OriginAccessControlOriginType=s3" \
+            --origin-access-control-config file://oac-config.json \
             --query 'OriginAccessControl.Id' \
             --output text)
+          
           echo "OAC_ID=$OAC_ID" >> $GITHUB_ENV
           echo "✅ OAC Created: $OAC_ID"
       
       - name: Create CloudFront Distribution
         run: |
-          # Create distribution config JSON
           cat > distribution-config.json << EOF
           {
             "CallerReference": "$(date +%s)",
@@ -99,19 +113,16 @@ jobs:
           }
           EOF
           
-          # Create distribution
           DISTRIBUTION_ID=$(aws cloudfront create-distribution \
             --distribution-config file://distribution-config.json \
             --query 'Distribution.Id' \
             --output text)
           echo "DISTRIBUTION_ID=$DISTRIBUTION_ID" >> $GITHUB_ENV
-          echo "✅ Distribution Created: $DISTRIBUTION_ID"
+          echo "✅ CloudFront Distribution Created: $DISTRIBUTION_ID"
           
-          # Wait for distribution to be ready
-          echo "⏳ Waiting for distribution to deploy..."
+          echo "⏳ Waiting for distribution to be ready..."
           sleep 15
           
-          # Get distribution domain
           DISTRIBUTION_DOMAIN=$(aws cloudfront get-distribution \
             --id $DISTRIBUTION_ID \
             --query 'Distribution.DomainName' \
@@ -121,7 +132,6 @@ jobs:
       
       - name: Update Bucket Policy for CloudFront Access
         run: |
-          # Get AWS Account ID
           ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
           
           cat > bucket-policy.json << EOF
@@ -149,11 +159,10 @@ jobs:
             --bucket $BUCKET_NAME \
             --policy file://bucket-policy.json
           
-          echo "✅ Bucket policy updated"
+          echo "✅ S3 Bucket Policy Updated"
       
       - name: Save Infrastructure Details
         run: |
-          # Save details to file
           echo "==================================" >> infra-output.txt
           echo "AWS INFRASTRUCTURE DETAILS" >> infra-output.txt
           echo "==================================" >> infra-output.txt
@@ -162,11 +171,9 @@ jobs:
           echo "CLOUDFRONT_DOMAIN=$DISTRIBUTION_DOMAIN" >> infra-output.txt
           echo "==================================" >> infra-output.txt
           echo "CloudFront URL: https://$DISTRIBUTION_DOMAIN" >> infra-output.txt
-          echo "==================================" >> infra-output.txt
           
           cat infra-output.txt
           
-          # Upload as artifact
           mkdir -p infra-output
           cp infra-output.txt infra-output/
       
@@ -178,16 +185,13 @@ jobs:
           
       - name: Update GitHub Repository Variables
         run: |
-          # Install GitHub CLI (already installed, but ensuring)
           gh auth login --with-token <<< "${{ secrets.GITHUB_TOKEN }}"
           
-          # Set environment variables (for future workflows)
-          echo "Setting GitHub repository variables..."
           gh variable set S3_BUCKET --body "$BUCKET_NAME" --repo ${{ github.repository }}
           gh variable set CLOUDFRONT_DISTRIBUTION_ID --body "$DISTRIBUTION_ID" --repo ${{ github.repository }}
           gh variable set CLOUDFRONT_DOMAIN --body "$DISTRIBUTION_DOMAIN" --repo ${{ github.repository }}
           
-          echo "✅ GitHub variables updated successfully!"
+          echo "✅ GitHub Variables Updated Successfully!"
           echo "  - S3_BUCKET: $BUCKET_NAME"
           echo "  - CLOUDFRONT_DISTRIBUTION_ID: $DISTRIBUTION_ID"
           echo "  - CLOUDFRONT_DOMAIN: $DISTRIBUTION_DOMAIN"
