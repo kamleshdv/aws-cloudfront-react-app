@@ -3,7 +3,7 @@ name: Deploy React App to CloudFront
 on:
   push:
     branches: [ main, master ]
-  workflow_dispatch:  # Manual trigger bhi
+  workflow_dispatch:
 
 jobs:
   deploy:
@@ -27,13 +27,17 @@ jobs:
       
       - name: Debug - Check build output
         run: |
-          echo "📁 Checking if dist/ folder exists..."
-          if [ -d "dist" ]; then
+          echo "📁 Checking build folders..."
+          if [ -d "build" ]; then
+            echo "✅ build/ folder found!"
+            echo "Files in build/:"
+            ls -la build/
+          elif [ -d "dist" ]; then
             echo "✅ dist/ folder found!"
             echo "Files in dist/:"
             ls -la dist/
           else
-            echo "❌ dist/ folder NOT found!"
+            echo "❌ No build folder found!"
             echo "Available directories:"
             ls -la
             exit 1
@@ -48,14 +52,13 @@ jobs:
       
       - name: Get AWS Resources Info
         run: |
-          # Ye variables GitHub Actions variables se le raha hai
           echo "S3_BUCKET=${{ vars.S3_BUCKET }}" >> $GITHUB_ENV
           echo "CLOUDFRONT_DISTRIBUTION_ID=${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" >> $GITHUB_ENV
           echo "CLOUDFRONT_DOMAIN=${{ vars.CLOUDFRONT_DOMAIN }}" >> $GITHUB_ENV
           
-          # Debug: Show values (optional, for troubleshooting)
-          echo "S3_BUCKET: ${{ vars.S3_BUCKET }}"
-          echo "CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}"
+          echo "📋 AWS Resources:"
+          echo "   S3 Bucket: ${{ vars.S3_BUCKET }}"
+          echo "   CloudFront ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}"
       
       - name: Upload to S3
         run: |
@@ -64,13 +67,18 @@ jobs:
             exit 1
           fi
           
-          if [ ! -d "dist" ]; then
-            echo "❌ dist/ folder not found! Build may have failed."
+          # Check which build folder exists
+          if [ -d "build" ]; then
+            BUILD_FOLDER="build"
+          elif [ -d "dist" ]; then
+            BUILD_FOLDER="dist"
+          else
+            echo "❌ No build folder found!"
             exit 1
           fi
           
-          echo "📤 Uploading to S3: s3://$S3_BUCKET"
-          aws s3 sync dist/ s3://$S3_BUCKET --delete
+          echo "📤 Uploading $BUILD_FOLDER/ to s3://$S3_BUCKET"
+          aws s3 sync $BUILD_FOLDER/ s3://$S3_BUCKET --delete
           echo "✅ Upload complete!"
       
       - name: Invalidate CloudFront Cache
@@ -81,12 +89,10 @@ jobs:
           fi
           
           echo "🔄 Invalidating CloudFront cache..."
-          INVALIDATION_ID=$(aws cloudfront create-invalidation \
+          aws cloudfront create-invalidation \
             --distribution-id $CLOUDFRONT_DISTRIBUTION_ID \
-            --paths "/*" \
-            --query 'Invalidation.Id' \
-            --output text)
-          echo "✅ Cache invalidation sent! ID: $INVALIDATION_ID"
+            --paths "/*"
+          echo "✅ Cache invalidation sent!"
       
       - name: Deploy Summary
         run: |
@@ -95,9 +101,4 @@ jobs:
           echo "=================================="
           echo "🌐 CloudFront URL: https://${{ vars.CLOUDFRONT_DOMAIN }}"
           echo "📦 S3 Bucket: ${{ vars.S3_BUCKET }}"
-          echo "🆔 Distribution ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}"
           echo "=================================="
-          echo ""
-          echo "💡 Note: CloudFront cache invalidation may take 2-5 minutes."
-          echo "🌍 Your site will be available at:"
-          echo "   https://${{ vars.CLOUDFRONT_DOMAIN }}"
